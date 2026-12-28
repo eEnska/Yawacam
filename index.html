@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Phone Yawcam</title>
+<style>
+body{margin:0;background:#10202b;color:#eef6f8;font:16px system-ui,sans-serif;text-align:center}
+canvas{width:100%;max-height:65vh;object-fit:contain;background:#000}
+button,label{display:inline-block;margin:4px;padding:10px 14px;border-radius:8px;border:1px solid #6fd3c7;background:none;color:inherit;font:inherit}
+#status{padding:8px}
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="status">Tap Start and allow the camera.</div>
+<button id="start">Start camera</button><button id="flip">Flip camera</button><button id="snap">Save photo</button>
+<details><summary>Settings</summary>
+<label><input type="checkbox" id="night"> Night mode</label>
+<label><input type="checkbox" id="motion" checked> Motion boxes</label><br>
+<label><input type="checkbox" class="cat" value="people" checked> People</label>
+<label><input type="checkbox" class="cat" value="vehicles" checked> Vehicles</label>
+<label><input type="checkbox" class="cat" value="animals" checked> Animals</label>
+<label><input type="checkbox" class="cat" value="objects" checked> Objects</label><br>
+<label>Sureness <input type="range" id="sure" min="0.3" max="0.9" step="0.05" value="0.5"></label>
+</details>
+<video id="video" playsinline muted hidden></video>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const view=$('view'),ctx=view.getContext('2d',{willReadFrequently:true}),video=$('video');
+const small=document.createElement('canvas');small.width=64;small.height=48;
+const sctx=small.getContext('2d',{willReadFrequently:true});
+let model,facing='environment',found=[],busy=false,prev,running=false;
+const vehicles=['bicycle','car','motorcycle','airplane','bus','train','truck','boat'];
+const animals=['bird','cat','dog','horse','sheep','cow','elephant','bear','zebra','giraffe'];
+const group=c=>c==='person'?'people':vehicles.includes(c)?'vehicles':animals.includes(c)?'animals':'objects';
+
+async function start(){
+  try{
+    if(video.srcObject)video.srcObject.getTracks().forEach(t=>t.stop());
+    video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:640}}});
+    await video.play();
+    if(!running){running=true;draw();}
+    if(!model){$('status').textContent='Loading AI...';model=await cocoSsd.load();}
+    $('status').textContent='Scanning';
+  }catch(e){$('status').textContent='Could not start: '+e.message;}
+}
+function draw(){
+  const w=video.videoWidth,h=video.videoHeight;
+  if(w){
+    if(view.width!==w){view.width=w;view.height=h;}
+    ctx.drawImage(video,0,0);
+    if($('night').checked){
+      const img=ctx.getImageData(0,0,w,h),d=img.data;
+      for(let i=0;i<d.length;i+=4){
+        const v=Math.min(255,Math.pow((d[i]*.3+d[i+1]*.6+d[i+2]*.1)/255,.45)*255);
+        d[i]=d[i+2]=v*.6;d[i+1]=v;
+      }
+      ctx.putImageData(img,0,0);
+    }
+    if(model&&!busy){
+      busy=true;
+      model.detect(view,20,+$('sure').value).then(r=>{found=r;}).finally(()=>busy=false);
+    }
+    const moved=$('motion').checked?motionBox(w,h):null;
+    ctx.lineWidth=3;ctx.font='18px system-ui';
+    const on=[...document.querySelectorAll('.cat:checked')].map(c=>c.value);
+    let count=0;
+    for(const f of found){
+      if(!on.includes(group(f.class)))continue;
+      count++;
+      box(f.bbox,'#6fd3c7',f.class+' '+Math.round(f.score*100)+'%');
+    }
+    if(moved)box(moved,'#ffb347','motion');
+    if(model)$('status').textContent='Seeing '+count+' thing'+(count===1?'':'s');
+  }
+  requestAnimationFrame(draw);
+}
+function box([x,y,w,h],color,text){
+  ctx.strokeStyle=ctx.fillStyle=color;
+  ctx.strokeRect(x,y,w,h);
+  ctx.fillText(text,x+4,Math.max(18,y-6));
+}
+function motionBox(w,h){
+  sctx.drawImage(video,0,0,64,48);
+  const now=sctx.getImageData(0,0,64,48).data;
+  let x1=64,y1=48,x2=0,y2=0,n=0;
+  if(prev)for(let i=0;i<now.length;i+=4){
+    if(Math.abs(now[i+1]-prev[i+1])>30){
+      const x=i/4%64,y=Math.floor(i/256);n++;
+      x1=Math.min(x1,x);y1=Math.min(y1,y);x2=Math.max(x2,x);y2=Math.max(y2,y);
+    }
+  }
+  prev=now;
+  return n>25?[x1*w/64,y1*h/48,(x2-x1)*w/64,(y2-y1)*h/48]:null;
+}
+$('start').onclick=start;
+$('flip').onclick=()=>{facing=facing==='user'?'environment':'user';prev=null;start();};
+$('snap').onclick=()=>view.toBlob(b=>{
+  const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='yawcam.png';a.click();
+});
+</script>
+</body>
+</html>
